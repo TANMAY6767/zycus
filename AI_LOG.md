@@ -1,14 +1,23 @@
 # AI Log
 
-## Initial design choices
+## L1 baseline
+- Used deterministic keyword classification and local mock tickets for a reliable core workflow.
+- Kept categories and keywords in `config.json`, and help articles in `knowledge_base.json`.
 
-- Used deterministic keyword classification for the first commit so the core workflow works without an API key.
-- Kept categories and keyword rules in `config.json`, and help articles in `knowledge_base.json`.
-- Seeded the supplied open ticket `INC-1042` for `rahul.m`.
-- Excluded the unsafe command and external password-sharing instruction embedded in KB-07; retained only the safe microphone-selection guidance.
-- Redacted obvious password, OTP, token, and email values before storing messages in session history.
+## L2 changes
+- Added code-level redaction before classification, retrieval embeddings, chat completion, and dashboard/session persistence.
+- Added Weaviate Cloud vector retrieval using OpenAI embeddings, with local keyword retrieval as a fail-safe fallback.
+- Added a 0.55 configurable retrieval-score threshold and a category-agreement gate; low-confidence cases raise a ticket.
+- Added article IDs/titles to answers as deterministic citations.
+- Added OpenAI answer phrasing only after the code gates pass. If OpenAI is not configured or fails, the exact approved KB text is used.
+- Did not add LangChain because the flow is a single fixed chain; direct SDK calls make the security and fallback path easier to inspect.
 
-## Known limitations to revisit
+## Unsafe / incorrect AI risks and fixes
+1. **Poisoned KB-07 instructions:** the source article contains a shell command and requests an employee's login password be emailed to an external address. These instructions are excluded from the approved article; only microphone selection in Teams settings is retained.
+2. **Hallucination on weak retrieval:** an LLM could answer from general knowledge even when no help article fits. The application now checks retrieval score and category agreement before any LLM call; weak matches create a ticket.
+3. **Secret leakage:** the source assessment includes an old password and employee ID in a sample message. Redaction now runs in code before embedding/chat calls and before session history is written.
 
-1. Keyword matching can be over-confident when one message contains multiple intents. Improve with explicit multi-intent handling and tests.
-2. The current secret redaction patterns are basic and may miss secrets in unusual formats. Expand tests and redact before any future model call.
+## Known limitations
+- The local lexical score and vector similarity score are heuristics, not calibrated probabilities.
+- Weaviate/OpenAI failure degrades to local keyword search and approved static KB answers; no generated answer is attempted when the confidence gate fails.
+- Session-state storage is not durable; persistent records and audit trail are L3.
