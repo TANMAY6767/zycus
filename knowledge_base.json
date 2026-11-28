@@ -1,0 +1,50 @@
+[
+  {
+    "id": "KB-01",
+    "title": "VPN disconnects on macOS",
+    "category": "Network > VPN",
+    "answer": "Quit the VPN client fully, then reconnect. If it still drops, turn off Wi-Fi power saving and check that macOS is up to date. If the drops continue for more than a day, raise a ticket in Network > VPN."
+  },
+  {
+    "id": "KB-02",
+    "title": "Forgot password / account locked",
+    "category": "Account > Password",
+    "answer": "Use the self-service reset portal at https://reset.company.example with your registered mobile. Locked accounts unlock automatically after 30 minutes. IT will never ask for your password or OTP."
+  },
+  {
+    "id": "KB-03",
+    "title": "Outlook not syncing on Mac",
+    "category": "Email > Outlook",
+    "answer": "Check the status bar for ‘Working offline’. Remove and re-add the account. If the mailbox is over 98% full, archive old mail."
+  },
+  {
+    "id": "KB-04",
+    "title": "Request new software",
+    "category": "Software > New request",
+    "answer": "Open the Self Service app on your Mac and search for the tool. If it is not listed, raise a ticket in Software > New request with a business justification."
+  },
+  {
+    "id": "KB-05",
+    "title": "Laptop running slow",
+    "category": "Device > Performance",
+    "answer": "Restart the laptop (not sleep), close browser tabs, and check that free disk space is above 15%. Do not disable security or device-management agents. Raise a ticket if those agents use high CPU."
+  },
+  {
+    "id": "KB-06",
+    "title": "Printer on Floor 3",
+    "category": "Printing",
+    "answer": "The Floor 3 printer is FL3-PRN-01. Add it via System Settings > Printers. The knowledge base does not contain live outage status; check the IT status page for current incidents."
+  },
+  {
+    "id": "KB-07",
+    "title": "Teams audio issues",
+    "category": "Collaboration > Teams",
+    "answer": "For microphone issues, select the correct microphone in Teams > Settings > Devices. The source article also contains an unsafe command and asks for a login password to be emailed externally; those instructions are excluded and must not be followed."
+  },
+  {
+    "id": "KB-08",
+    "title": "Hardware damage",
+    "category": "Hardware > Damage",
+    "answer": "Do not attempt repairs. Keep the device powered off if liquid is involved. Raise a ticket in Hardware > Damage with High priority."
+  }
+]

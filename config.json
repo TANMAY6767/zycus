@@ -1,0 +1,81 @@
+{
+  "users": {
+    "amit.s": "Engineering",
+    "neha.r": "Finance",
+    "rahul.m": "Sales",
+    "sana.k": "HR",
+    "vikram.p": "Engineering",
+    "divya.n": "Marketing",
+    "arjun.t": "Operations"
+  },
+  "categories": [
+    "Network > VPN",
+    "Account > Password",
+    "Email > Outlook",
+    "Software > New request",
+    "Device > Performance",
+    "Hardware > Damage",
+    "Printing",
+    "Collaboration > Teams",
+    "Other"
+  ],
+  "keywords": {
+    "Network > VPN": [
+      "vpn",
+      "virtual private network"
+    ],
+    "Account > Password": [
+      "password",
+      "locked out",
+      "account locked",
+      "reset my account",
+      "login"
+    ],
+    "Email > Outlook": [
+      "outlook",
+      "mailbox",
+      "syncing",
+      "working offline"
+    ],
+    "Software > New request": [
+      "install software",
+      "new software",
+      "request software",
+      "new tool"
+    ],
+    "Device > Performance": [
+      "laptop slow",
+      "mac slow",
+      "computer slow",
+      "very slow",
+      "bahut slow",
+      "slow chal",
+      "slow laptop",
+      "running slow",
+      "device-management agent",
+      "security agent",
+      "slows down my builds",
+      "builds slow"
+    ],
+    "Hardware > Damage": [
+      "spilled",
+      "spill",
+      "coffee",
+      "liquid",
+      "flickering",
+      "broken screen",
+      "hardware damage"
+    ],
+    "Printing": [
+      "printer",
+      "printing",
+      "floor 3 printer"
+    ],
+    "Collaboration > Teams": [
+      "teams",
+      "microphone",
+      "mic",
+      "audio"
+    ]
+  }
+}
