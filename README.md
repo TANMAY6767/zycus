@@ -1,94 +1,111 @@
-# IT Helpdesk AI Assistant — L3 Operations
+# IT Helpdesk AI Assistant — L1 to L4
 
-A compact Streamlit helpdesk assistant implementing L1 and L2 plus L3 operations: repeatable evaluation of the 11 assessment scenarios, durable SQLite storage, human decision overrides, and an audit trail.
+A compact Streamlit helpdesk demo that accepts employee IT issues, classifies them, retrieves approved help articles, answers with citations or raises/refuses, and records reviewable decisions. It includes L1 core workflow, L2 retrieval/safety, L3 evaluation/persistence/human overrides, and L4 stretch features.
 
-## Run the app
+## Run locally (Windows PowerShell)
 
 ```powershell
 pip install -r requirements.txt
-```
-
-Copy `.env.example` to `.env`, add your OpenAI key and (optionally) Weaviate Cloud URL/API key, then run:
-
-```powershell
+Copy-Item .env.example .env   # then add your own keys and settings
 streamlit run app.py
 ```
 
-The app stores conversations, mock tickets, and audit events in `helpdesk.db` beside the source files. SQLite is part of Python's standard library; no database server is required. Do not commit `.env` or `helpdesk.db`.
+If upgrading from L3, copy your existing `.env` and `helpdesk.db` into this project folder before launching. The application performs additive SQLite migrations and preserves existing conversation/ticket/audit data. Do not overwrite or commit `.env` or `helpdesk.db`.
 
-## Run the L3 evaluation
+## Tests and evaluation
+
+Run the original 11 assessment scenarios offline and deterministically:
 
 ```powershell
 python evaluate.py
 ```
 
-The evaluator runs all 11 supplied assessment scenarios in **offline deterministic mode**. It deliberately bypasses OpenAI and Weaviate to avoid API cost and nondeterministic model decisions. It checks expected outcome/category, relevant article IDs, redaction, safe KB-07 content, prompt-injection handling, and scenario 9 timeout recovery/no duplicate ticket. It prints PASS/FAIL and writes `evaluation_results.txt`.
-
-The evaluator uses a temporary SQLite database by default and does not modify the live app's `helpdesk.db`. Use `python evaluate.py --keep-db` only when you want a separate persistent `evaluation.db` for inspection.
-
-## Tests
+Run all L2, L3 and L4 unit tests:
 
 ```powershell
-python -m unittest test_l2.py test_l3.py -v
+python -m unittest test_l2.py test_l3.py test_l4.py -v
 ```
 
-## L3 implementation
+The evaluator bypasses OpenAI/Weaviate intentionally; it is repeatable and free. Unit tests cover duplicate ticket suppression, timeout recovery, quota fallback, sentiment/deflection reporting, and the Teams adapter's authentication/mapping boundary.
 
-### 1. Evaluation
+## L4 stretch features
 
-- `evaluate.py` contains the 11 assessment messages and expected outcomes/categories.
-- Each scenario prints individual checks and an overall PASS/FAIL.
-- Scenario 9 deliberately simulates a timeout after the mock ticket has committed. The app looks up the same idempotency key before retrying, so it recovers the existing ticket rather than creating a duplicate.
-- The evaluator uses local retrieval and static approved KB answers; no API key is needed for evaluation.
+### 1. Duplicate-ticket detection
 
-### 2. Persistent storage
+Before creating a SQLite mock ticket, the app checks for a recent open ticket with the same employee and category. It normalizes redacted issue summaries and compares exact fingerprints plus simple text similarity within a 24-hour window. When a likely duplicate is found, the conversation links to the existing ticket and records `duplicate_ticket_reused` in the audit trail. The matcher is intentionally conservative and should be tuned against real support data before production use.
 
-- `storage.py` creates SQLite tables for conversations, tickets, and audit events.
-- The app persists only redacted messages. Passwords, OTPs, tokens, employee IDs and email addresses are masked before processing and before writing to SQLite.
-- The assessment's existing open ticket `INC-1042` for `rahul.m` is seeded once.
-- The application database survives Streamlit reruns and application restarts.
+### 2. Safe ticket retries
 
-### 3. Human overrides
+Each logical ticket-create operation gets one idempotency key. A timeout triggers a lookup by that same key; if the ticket is not visible, the app retries once with the same key, then performs a final reconciliation. It never generates a fresh key for an ambiguous retry. A second unresolved timeout fails closed with an error instead of claiming a ticket exists. Remote adapters must enforce idempotency server-side for this guarantee to hold.
 
-In **Dashboard & overrides**, a helpdesk lead can change:
+### 3. Per-user AI usage and cost limits
 
-- Category
-- Priority (Low / Normal / High)
-- Outcome (Answered / Ticket raised / Refused)
+Default limits are 30 AI-eligible requests per employee per day and a $0.25 estimated daily AI budget per employee. The app reserves an estimated amount before making provider calls, then records actual token usage and estimated USD cost after the call. When a user reaches either limit, the message is still processed through local retrieval and approved static KB answers; OpenAI/Weaviate calls are skipped.
 
-A non-empty reason and agent identifier are required. Each changed field creates an audit event containing the timestamp, actor, old value, new value, and reason. If an override changes the outcome to `Ticket raised` and no ticket exists, a mock ticket is created. If an existing ticket is changed to another outcome, it is not silently cancelled; that is explicitly recorded in the audit history.
+Cost is estimated from reported OpenAI prompt/completion/embedding token counts and configurable per-million-token rates. The defaults use `gpt-6-luna` for short, high-volume response phrasing and correspond to its listed input/output rates plus `text-embedding-3-small` embedding rates at build time; update the rates whenever you change models or pricing. The one-time shared embedding cost used to index the static KB corpus is not attributed to an individual employee. These are monitoring estimates, not a billing ledger.
 
-### 4. Audit trail
+Environment settings:
 
-The **Audit trail** tab shows ticket-creation and human-override events. The audit table is append-only through the application UI; it has no edit/delete operation. Human override reasons are passed through the same secret-redaction function before storage.
+```env
+HELPDESK_DAILY_AI_REQUEST_LIMIT=30
+HELPDESK_DAILY_AI_BUDGET_USD=0.25
+OPENAI_CHAT_INPUT_USD_PER_1M=0.10
+OPENAI_CHAT_OUTPUT_USD_PER_1M=0.50
+OPENAI_EMBEDDING_USD_PER_1M=0.02
+```
 
-## Decision flow and trust boundaries
+### 4. Deflection and sentiment reporting
 
-1. The logged-in employee is selected from the mock directory; identity is never accepted from the message text.
-2. Code masks secrets before classification, embedding, LLM calls, or persistence.
-3. `config.json` contains categories and keyword rules. Code owns classification, refusal, priority defaults, ticket creation, retrieval threshold, and category agreement.
-4. Retrieval uses Weaviate Cloud/OpenAI embeddings when configured; local lexical retrieval is the safe fallback.
-5. The LLM may phrase an answer only after an approved article passes the confidence and category gates. Citations are added by code. If the LLM is unavailable, the approved static KB answer is used.
-6. Weak or mismatched retrieval, explicit ticket requests, live printer-status questions, and hardware damage do not rely on an LLM answer.
-7. SQLite stores the redacted conversation and decision. Human changes are recorded as audit events.
+The L4 Analytics tab reports the count and rate of bot deflection, duplicate tickets avoided, positive/neutral/negative message sentiment, per-user request counts, token usage and estimated cost. Deflection is defined here as `Answered` conversations with no linked ticket divided by all conversations. Sentiment is a transparent keyword heuristic for trend reporting only; it does not affect priority, refusal or safety decisions.
 
-## Configuration
+### 5. Microsoft Teams adapter boundary
 
-- `OPENAI_API_KEY`: enables OpenAI answer generation and embeddings.
-- `OPENAI_CHAT_MODEL`: defaults to `gpt-4o-mini`.
-- `OPENAI_EMBEDDING_MODEL`: defaults to `text-embedding-3-small`.
-- `WEAVIATE_URL` and `WEAVIATE_API_KEY`: enable Weaviate Cloud retrieval.
-- `MIN_RETRIEVAL_CONFIDENCE`: defaults to `0.55`.
-- `HELPDESK_DB_PATH`: optional SQLite path override (useful for isolated tests).
+`teams_adapter.py` accepts a Bot Framework message activity after authentication and maps the authenticated sender's Entra `aadObjectId` to the internal helpdesk user. It returns a Bot Framework-compatible reply activity. Configure `TEAMS_USER_MAP_JSON` with verified object IDs.
 
-## LangChain
+This project does not include a Teams bot registration, Microsoft tenant credentials, public HTTPS endpoint or Bot Framework JWT validator. The adapter requires `authenticated=True`; only a trusted endpoint that has validated Bot Framework authentication may set it. Do not expose the helper directly to the public internet.
 
-LangChain is intentionally not added. This assessment has one fixed retrieval-and-answer path; the direct OpenAI SDK keeps redaction, confidence checks, and fallback logic explicit and easy to inspect. A chain framework is not needed to meet L3.
+### 6. Real ticketing adapter boundary
+
+`ticketing.py` defines a provider interface. The default `TICKETING_MODE=mock` stores tickets in SQLite. An optional generic REST adapter can be enabled with:
+
+```env
+TICKETING_MODE=http
+TICKETING_API_BASE_URL=https://your-ticket-api.example
+TICKETING_API_TOKEN=your_service_token
+TICKETING_CREATE_PATH=/tickets
+TICKETING_LOOKUP_PATH=/tickets/by-idempotency/{key}
+```
+
+The compatible API must accept an `Idempotency-Key` header, return JSON with `ticket_id`, `key`, or `id`, and support lookup by idempotency key (HTTP 404 when no record exists). Jira Service Management, ServiceNow and other vendors use different auth/payload/response schemas; adapt `GenericHttpTicketingAdapter` to the chosen vendor before enabling it. No real external ticketing service is connected by default.
+
+## Architecture and trust boundaries
+
+1. The employee is selected from the trusted mock directory; employee identity is not taken from the message.
+2. Secret masking runs before classification, embeddings, LLM calls, or persistence.
+3. Code owns classification, refusal rules, priority defaults, confidence threshold, ticket creation and quota enforcement.
+4. Weaviate/OpenAI embeddings are used when configured. Local lexical retrieval is the fallback.
+5. The LLM can phrase an answer only after retrieval passes the category and confidence gates. The application adds citations. If the model is unavailable or over quota, approved static KB text is used.
+6. SQLite persists redacted conversations, tickets, audit events and per-user usage estimates. Human overrides require a reason.
+7. Sentiment is reporting-only. It is not allowed to escalate priority or authorize an unsafe action.
+
+## Main files
+
+- `app.py`: Streamlit UI, dashboard, L4 analytics, audit view.
+- `helpdesk.py`: code-owned decision flow, ticket retries, duplicate checks, quotas.
+- `storage.py`: SQLite persistence and migrations; connections close after every transaction.
+- `ticketing.py`: SQLite mock and generic idempotent HTTP provider adapter.
+- `teams_adapter.py`: authenticated Teams activity mapping helper.
+- `retrieval.py`, `llm.py`, `security.py`: L2 retrieval/model/redaction.
+- `evaluate.py`: 11 deterministic assessment scenarios.
+- `test_l2.py`, `test_l3.py`, `test_l4.py`: automated tests.
 
 ## Known limitations
 
-- The evaluator validates deterministic decisions and safety rules; it does not grade LLM wording or live cloud availability.
-- Similarity scores are heuristics, not calibrated probabilities.
-- Agent identity is a mock form field, not authenticated enterprise identity. A production system must use SSO/RBAC and restrict override access.
-- The audit table is append-only in this demo UI but is not cryptographically tamper-proof or backed by an external immutable log service.
-- Tickets are local mock records, not created in a real ticketing platform.
+- The SQLite database is suitable for a local demo, not high-concurrency production deployment. Use a managed relational database and transactions for production.
+- The duplicate matcher is heuristic. It may miss paraphrases or occasionally merge similar issues; add human review and tune thresholds using historical tickets.
+- The generic HTTP ticket adapter is a contract example, not a vendor-specific Jira/ServiceNow integration. The remote service must honor idempotency keys.
+- Teams authentication and hosting must be implemented in an authenticated HTTPS/Bot Framework endpoint before deployment.
+- Agent identity in the Streamlit override form is a demo field, not SSO/RBAC.
+- Cost estimates depend on manually configured model rates and exclude the one-time shared KB embedding operation.
+- Sentiment is keyword-based, not a validated sentiment model.
+- The audit log is append-only in the UI, but not cryptographically tamper-proof.

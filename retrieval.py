@@ -64,7 +64,7 @@ def local_retrieve(query: str, knowledge_base: list[dict[str, Any]]) -> dict[str
         reverse=True,
     )
     score, article = ranked[0] if ranked else (0.0, None)
-    return {"article": article, "score": score, "backend": "local keyword retrieval", "status": "Local fallback"}
+    return {"article": article, "score": score, "backend": "local keyword retrieval", "status": "Local fallback", "embedding_tokens": 0}
 
 
 def _make_openai_client(api_key: str):
@@ -82,11 +82,12 @@ def _embed_articles(kb_json: str, api_key: str, model: str) -> tuple[tuple[float
     return tuple(tuple(row.embedding) for row in response.data)
 
 
-def _embed_query(query: str, api_key: str, model: str) -> list[float]:
+def _embed_query(query: str, api_key: str, model: str) -> tuple[list[float], int]:
     # query must already have passed mask_secrets() in app.py
     client = _make_openai_client(api_key)
     response = client.embeddings.create(model=model, input=[query])
-    return response.data[0].embedding
+    usage = getattr(response, "usage", None)
+    return response.data[0].embedding, int(getattr(usage, "prompt_tokens", 0) or 0)
 
 
 @lru_cache(maxsize=3)
@@ -141,10 +142,11 @@ def retrieve(query: str, knowledge_base: list[dict[str, Any]], min_confidence: f
     embedding_model = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
 
     if api_key and weaviate_url and weaviate_key:
+        embedding_tokens = 0
         try:
             kb_json = json.dumps(knowledge_base, sort_keys=True)
             article_vectors = _embed_articles(kb_json, api_key, embedding_model)
-            query_vector = _embed_query(query, api_key, embedding_model)
+            query_vector, embedding_tokens = _embed_query(query, api_key, embedding_model)
             client, collection = _get_weaviate_collection(weaviate_url, weaviate_key)
             _sync_weaviate_articles(collection, knowledge_base, article_vectors)
             from weaviate.classes.query import MetadataQuery
@@ -165,12 +167,14 @@ def retrieve(query: str, knowledge_base: list[dict[str, Any]], min_confidence: f
                         "score": round(score, 3),
                         "backend": "Weaviate Cloud (OpenAI embeddings)",
                         "status": "Connected",
+                        "embedding_tokens": embedding_tokens,
                     }
-            return {"article": None, "score": 0.0, "backend": "Weaviate Cloud", "status": "No match"}
+            return {"article": None, "score": 0.0, "backend": "Weaviate Cloud", "status": "No match", "embedding_tokens": embedding_tokens}
         except Exception as exc:
             # Do not display exception text; it can contain provider or request details.
             fallback = local_retrieve(query, knowledge_base)
             fallback["status"] = f"Cloud unavailable; using local fallback ({type(exc).__name__})"
+            fallback["embedding_tokens"] = embedding_tokens
             return fallback
 
     fallback = local_retrieve(query, knowledge_base)

@@ -33,3 +33,21 @@
 1. The first L3 evaluation showed that KB-07's safe rewrite still repeated part of the unsafe credential-sharing description in its warning. Replaced it with a concise safe warning; the evaluator now checks that dangerous command and external credential-sharing text are absent.
 2. Scenario 9 could otherwise create duplicate tickets if a create request timed out after the remote system had committed. Added an idempotency key and lookup-before-retry reconciliation, and the evaluator asserts exactly one matching ticket.
 3. Session-only conversation history would disappear on rerun/restart and could not support review. Replaced it with local SQLite persistence and an audit table for every human decision-field change.
+
+## L4 additions
+
+### Duplicate-ticket false-positive risk
+- Risk: Two different employee issues in the same category could share common words and be merged.
+- Mitigation: Match only the same employee, same category, Open status, and 24-hour window; normalize text and use a high similarity threshold. Record `duplicate_ticket_reused` in the audit log. Keep the matcher heuristic and subject to human review.
+
+### Ticket timeout / retry risk
+- Risk: A timeout can happen after the remote ticket system commits the ticket. Retrying with a new key could create a second ticket.
+- Mitigation: Generate one idempotency key per create operation, reconcile by that key after timeout, retry at most once with the same key, and fail closed if the final status is still ambiguous.
+
+### Usage and cost budget
+- Risk: One employee could repeatedly trigger paid embeddings and model calls.
+- Mitigation: Reserve against daily per-user request and estimated USD budgets before provider calls. When exceeded, bypass cloud calls and use local retrieval/static KB answers. Track token usage and estimated cost in SQLite.
+
+### Microsoft Teams / real ticketing boundary
+- Risk: Treating an unverified Teams sender or a generic ticket API response as trusted could permit impersonation or duplicate tickets.
+- Mitigation: Teams helper requires a prior-authenticated activity and maps verified Entra object IDs to the internal directory. The generic ticket adapter requires an idempotency-capable endpoint and explicit vendor-specific mapping before production use.

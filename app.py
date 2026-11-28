@@ -15,7 +15,7 @@ storage.init_db()
 st.set_page_config(page_title="IT Helpdesk Assistant", page_icon="🛠️", layout="wide")
 
 st.title("🛠️ IT Helpdesk AI Assistant")
-st.caption("L3 Operations · Persistent decisions · Human overrides · Audit trail")
+st.caption("L1–L4 · Safe retrieval · Persistent decisions · Human review · Usage controls")
 
 with st.sidebar:
     st.header("Employee")
@@ -30,9 +30,13 @@ with st.sidebar:
     else:
         st.caption("Weaviate not configured · local retrieval is active")
     st.caption(f"Persistent database: {storage.DB_PATH.name}")
+    user_usage = storage.get_usage_for_user(logged_in_user)
+    daily_limit = int(os.getenv("HELPDESK_DAILY_AI_REQUEST_LIMIT", "30"))
+    daily_budget = float(os.getenv("HELPDESK_DAILY_AI_BUDGET_USD", "0.25"))
+    st.caption(f"Today's AI use: {user_usage['ai_requests'] or 0}/{daily_limit} requests · ${user_usage['cost_usd']:.4f}/${daily_budget:.2f}")
 
-chat_tab, dashboard_tab, audit_tab, kb_tab = st.tabs([
-    "💬 Helpdesk chat", "📊 Dashboard & overrides", "🧾 Audit trail", "📚 Knowledge base"
+chat_tab, dashboard_tab, analytics_tab, audit_tab, kb_tab = st.tabs([
+    "💬 Helpdesk chat", "📊 Dashboard & overrides", "📈 L4 analytics", "🧾 Audit trail", "📚 Knowledge base"
 ])
 
 with chat_tab:
@@ -49,7 +53,11 @@ with chat_tab:
                 if saved.get("ticket_id"):
                     st.info(f"Ticket: {saved['ticket_id']}")
                 st.write("**Assistant:**", saved["response"])
-                st.caption(f"Outcome: {saved['outcome']} · Category: {saved['category']} · Priority: {saved['priority']}")
+                st.caption(f"Outcome: {saved['outcome']} · Category: {saved['category']} · Priority: {saved['priority']} · Sentiment: {saved.get('sentiment', 'neutral')}")
+                if saved.get("duplicate_ticket"):
+                    st.info("A similar open ticket already existed; this conversation was linked to it.")
+                if saved.get("estimated_cost_usd"):
+                    st.caption(f"Estimated API cost for this message: ${saved['estimated_cost_usd']:.6f}")
             except Exception as exc:
                 st.error(f"Could not process message ({type(exc).__name__}). The message was not shown in the error output.")
         else:
@@ -97,6 +105,9 @@ with dashboard_tab:
             "ID": row["id"], "Time": row["time"], "User": row["user"],
             "Message": row["message"], "Category": row["category"],
             "Priority": row["priority"], "Outcome": row["outcome"],
+            "Sentiment": row.get("sentiment", "neutral"),
+            "Deflected": "Yes" if row.get("deflected") else "No",
+            "Duplicate ticket": "Yes" if row.get("duplicate_ticket") else "No",
             "Article": row["article_id"] or "—", "Ticket": row["ticket_id"] or "—",
         } for row in conversations]
         st.dataframe(dashboard_rows, use_container_width=True, hide_index=True)
@@ -115,6 +126,9 @@ with dashboard_tab:
                     st.write("**Knowledge article:**", f"{item['article_id']} — {item['article_title']}")
                 if item["ticket_id"]:
                     st.write("**Ticket:**", item["ticket_id"])
+                st.write("**Sentiment:**", item.get("sentiment", "neutral"), "· **Bot deflected:**", bool(item.get("deflected")))
+                if item.get("duplicate_ticket"):
+                    st.info("Duplicate detection reused an existing open ticket.")
 
                 st.markdown("**Human agent override**")
                 with st.form(f"override_{item['id']}"):
@@ -158,7 +172,11 @@ with dashboard_tab:
     else:
         st.info("Conversation decisions will appear here after the first message.")
 
-    st.markdown("#### Mock ticket queue")
+    st.markdown("#### Ticket queue")
+    if os.getenv("TICKETING_MODE", "mock").lower() == "http":
+        st.caption("Live ticket creation is routed through the configured HTTP adapter. This local table shows SQLite demo tickets only.")
+    else:
+        st.caption("SQLite mock ticket provider. Duplicate requests link to an existing open ticket.")
     if tickets:
         st.dataframe([{
             "Ticket": ticket["ticket_id"], "User": ticket["user"],
@@ -168,6 +186,46 @@ with dashboard_tab:
         } for ticket in tickets], use_container_width=True, hide_index=True)
     else:
         st.info("No tickets yet.")
+
+with analytics_tab:
+    st.subheader("L4 usage, deflection and sentiment")
+    analytics = storage.get_analytics_summary()
+    a1, a2, a3, a4 = st.columns(4)
+    a1.metric("Total conversations", analytics["total"])
+    a2.metric("Bot deflected", analytics["deflected"])
+    a3.metric("Deflection rate", f"{analytics['deflection_rate']:.1f}%")
+    a4.metric("Duplicate tickets avoided", sum(1 for row in storage.get_conversations() if row.get("duplicate_ticket")))
+
+    st.markdown("#### Sentiment snapshot")
+    st.caption("Rule-based keyword trends for triage/reporting only; sentiment never changes priority or safety decisions.")
+    sentiment_rows = [{"Sentiment": key.title(), "Conversations": value} for key, value in analytics["sentiments"].items()]
+    st.dataframe(sentiment_rows, use_container_width=True, hide_index=True)
+    st.bar_chart({row["Sentiment"]: row["Conversations"] for row in sentiment_rows})
+
+    st.markdown("#### Per-user AI usage and estimated cost (today)")
+    daily_limit = int(os.getenv("HELPDESK_DAILY_AI_REQUEST_LIMIT", "30"))
+    daily_budget = float(os.getenv("HELPDESK_DAILY_AI_BUDGET_USD", "0.25"))
+    usage_rows = storage.get_usage_summary()
+    if usage_rows:
+        st.dataframe([{
+            "User": row["user"], "Messages": row["total_messages"],
+            "AI requests": int(row["ai_requests"] or 0),
+            "AI request limit": daily_limit,
+            "Embedding tokens": int(row["embedding_tokens"] or 0),
+            "Chat input tokens": int(row["input_tokens"] or 0),
+            "Chat output tokens": int(row["output_tokens"] or 0),
+            "Estimated cost USD": round(float(row["cost_usd"] or 0), 6),
+            "Daily budget USD": daily_budget,
+        } for row in usage_rows], use_container_width=True, hide_index=True)
+    else:
+        st.info("No usage records yet. Send a message to start collecting daily usage data.")
+
+    st.markdown("#### L4 integration status")
+    ticket_mode = os.getenv("TICKETING_MODE", "mock").lower()
+    st.write(f"Ticket provider: **{ticket_mode}**")
+    st.write("Microsoft Teams: **adapter contract included; tenant webhook/authentication not configured**")
+    st.caption("Deflection is counted as an Answered conversation with no linked ticket. Cost is estimated from provider token usage and configured model rates.")
+
 
 with audit_tab:
     st.subheader("Append-only audit history")

@@ -1,0 +1,19 @@
+L4 verification summary
+
+Python syntax compilation: PASS
+Unit tests (test_l2.py + test_l3.py + test_l4.py): 14/14 PASS
+Original assessment scenarios (evaluate.py): 11/11 PASS
+
+Coverage includes:
+- L2 secret redaction and retrieval smoke tests
+- L3 persistent storage, overrides/audit and timeout recovery
+- L4 duplicate-ticket reuse
+- L4 per-user daily request and estimated-cost budget fallback
+- L4 sentiment/deflection analytics
+- L4 Teams identity/authentication boundary
+- L4 safe retry and idempotency behaviour
+- L3 SQLite schema migration preserving existing conversations
+
+Evaluation uses deterministic offline routing. Live Streamlit UI, OpenAI, Weaviate,
+Microsoft Teams tenant connectivity and external ticketing vendor connectivity
+must be configured and verified in the user's environment.

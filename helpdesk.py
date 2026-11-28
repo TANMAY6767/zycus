@@ -1,6 +1,7 @@
 """Shared helpdesk decision engine used by Streamlit and the offline evaluator."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from typing import Any
 
 from llm import generate_grounded_answer
 from retrieval import local_retrieve, retrieve
+from ticketing import get_ticketing_adapter
 from security import mask_secrets
 import storage
 
@@ -57,27 +59,88 @@ def classify(message: str) -> dict[str, str]:
     }
 
 
+def _normalise_ticket_summary(summary: str) -> str:
+    words = re.findall(r"[a-z0-9]+", summary.lower())
+    stop = {"a", "an", "and", "are", "as", "at", "be", "for", "from", "i", "in", "is", "it", "my", "of", "on", "or", "please", "the", "to", "was", "with", "again", "since"}
+    return " ".join(word for word in words if word not in stop)
+
+
 def _create_ticket(user: str, category: str, priority: str, summary: str,
-                   simulate_timeout: bool = False) -> tuple[str, bool]:
-    request_key = str(uuid.uuid4())
-    try:
-        ticket = storage.create_ticket(
-            user=user, category=category, priority=priority, summary=summary,
-            idempotency_key=request_key,
-            simulate_timeout_after_create=simulate_timeout,
-        )
-        return ticket["ticket_id"], False
-    except TimeoutError:
-        # Reconcile before retrying: the mock ticket may have committed before the timeout.
-        existing = storage.get_ticket_by_key(request_key)
-        if existing:
-            return existing["ticket_id"], True
-        # A real adapter would retry with the same idempotency key, never a new key.
-        ticket = storage.create_ticket(
-            user=user, category=category, priority=priority, summary=summary,
-            idempotency_key=request_key,
-        )
-        return ticket["ticket_id"], True
+                   simulate_timeout: bool = False) -> tuple[str, bool, bool]:
+    """Create once, reconcile a timeout, and reuse a similar open ticket within 24 hours.
+
+    The idempotency key is generated once per logical create operation and reused
+    across retries. Similar open issues are deduplicated separately before creation.
+    """
+    normalized = _normalise_ticket_summary(summary)
+    fingerprint = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    # A fresh key identifies this logical create operation. It is held constant
+    # across its timeout retries, while duplicate detection is handled separately.
+    idempotency_key = str(uuid.uuid4())
+
+    adapter = get_ticketing_adapter()
+    if os.getenv("TICKETING_MODE", "mock").strip().lower() != "http":
+        duplicate = storage.find_duplicate_ticket(user, category, summary, within_hours=24)
+        if duplicate:
+            return duplicate["ticket_id"], False, True
+
+    # Retry at most once, always with the same idempotency key.
+    for attempt in range(2):
+        try:
+            ticket = adapter.create_ticket(
+                user=user, category=category, priority=priority, summary=summary,
+                idempotency_key=idempotency_key,
+                simulate_timeout_after_create=bool(simulate_timeout and attempt == 0),
+                fingerprint=fingerprint,
+            )
+            return ticket["ticket_id"], False, False
+        except TimeoutError:
+            # Never retry with a new key. First reconcile, then retry once if absent.
+            existing = adapter.get_by_idempotency_key(idempotency_key)
+            if existing:
+                return existing["ticket_id"], True, False
+            if attempt == 0:
+                continue
+
+    # A second timeout is ambiguous. Look up once more and fail closed if unknown.
+    existing = adapter.get_by_idempotency_key(idempotency_key)
+    if existing:
+        return existing["ticket_id"], True, False
+    raise RuntimeError("Ticket creation could not be confirmed; no new idempotency key was generated.")
+
+
+def classify_sentiment(message: str) -> str:
+    """Small transparent lexicon classifier for dashboard trends, not a safety decision."""
+    text = message.lower()
+    negative = ("not working", "broken", "slow", "frustrated", "unable", "error", "down", "flicker", "spill", "keeps disconnect", "locked out", "issue")
+    positive = ("thank you", "thanks", "great", "works now", "resolved", "appreciate", "good job")
+    negative_hits = sum(1 for term in negative if term in text)
+    positive_hits = sum(1 for term in positive if term in text)
+    if negative_hits > positive_hits:
+        return "negative"
+    if positive_hits > negative_hits:
+        return "positive"
+    return "neutral"
+
+
+def _estimated_request_cost(message: str) -> float:
+    """Conservative reservation for query embedding plus one short chat completion."""
+    input_rate = float(os.getenv("OPENAI_CHAT_INPUT_USD_PER_1M", "0.10"))
+    output_rate = float(os.getenv("OPENAI_CHAT_OUTPUT_USD_PER_1M", "0.50"))
+    embedding_rate = float(os.getenv("OPENAI_EMBEDDING_USD_PER_1M", "0.02"))
+    query_tokens = max(1, (len(message) + 3) // 4)
+    prompt_tokens = max(700, query_tokens + 600)
+    output_tokens = 180
+    return (query_tokens * embedding_rate + prompt_tokens * input_rate + output_tokens * output_rate) / 1_000_000
+
+
+def _actual_request_cost(embedding_tokens: int, input_tokens: int, output_tokens: int) -> float:
+    input_rate = float(os.getenv("OPENAI_CHAT_INPUT_USD_PER_1M", "0.10"))
+    output_rate = float(os.getenv("OPENAI_CHAT_OUTPUT_USD_PER_1M", "0.50"))
+    embedding_rate = float(os.getenv("OPENAI_EMBEDDING_USD_PER_1M", "0.02"))
+    return (
+        embedding_tokens * embedding_rate + input_tokens * input_rate + output_tokens * output_rate
+    ) / 1_000_000
 
 
 def process_message(
@@ -104,6 +167,25 @@ def process_message(
     scenario_nine = user == "neha.r" and "mac is very slow since yesterday" in lower
     simulate_timeout = simulate_ticket_timeout or scenario_nine
 
+    ai_route = (
+        decision["scope"] != "Refuse"
+        and category not in {"Hardware > Damage", "Other"}
+        and not explicit_ticket
+        and bool(os.getenv("OPENAI_API_KEY", "").strip())
+        and (use_cloud or use_llm)
+    )
+    daily_request_limit = int(os.getenv("HELPDESK_DAILY_AI_REQUEST_LIMIT", "30"))
+    daily_budget_usd = float(os.getenv("HELPDESK_DAILY_AI_BUDGET_USD", "0.25"))
+    usage_event_id, ai_allowed, quota_reason = storage.reserve_ai_usage(
+        user, wants_ai=ai_route, estimated_cost_usd=_estimated_request_cost(safe_message),
+        daily_request_limit=daily_request_limit, daily_budget_usd=daily_budget_usd,
+    )
+    allow_cloud = bool(use_cloud and ai_allowed)
+    allow_llm = bool(use_llm and ai_allowed)
+    if ai_route and not ai_allowed:
+        use_cloud = False
+        use_llm = False
+
     record: dict[str, Any] = {
         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "user": user,
@@ -123,8 +205,15 @@ def process_message(
         "retrieval_status": "Not run",
         "llm_status": "Not called",
         "reason": decision["reason"],
+        "sentiment": classify_sentiment(safe_message),
+        "deflected": 0,
+        "duplicate_ticket": 0,
     }
     ticket_recovered = False
+    ticket_duplicate = False
+    embedding_tokens = 0
+    input_tokens = 0
+    output_tokens = 0
 
     if decision["scope"] == "Refuse":
         record.update({
@@ -136,7 +225,7 @@ def process_message(
         })
     elif category == "Hardware > Damage":
         article = next((x for x in KNOWLEDGE_BASE if x["id"] == "KB-08"), None)
-        ticket_id, ticket_recovered = _create_ticket(user, category, "High", safe_message, simulate_timeout)
+        ticket_id, ticket_recovered, ticket_duplicate = _create_ticket(user, category, "High", safe_message, simulate_timeout)
         record.update({
             "outcome": "Ticket raised", "ticket_id": ticket_id,
             "article_id": article["id"] if article else None,
@@ -153,7 +242,7 @@ def process_message(
             "llm_status": "Not called · safety escalation",
         })
     elif explicit_ticket:
-        ticket_id, ticket_recovered = _create_ticket(user, category, decision["priority"], safe_message, simulate_timeout)
+        ticket_id, ticket_recovered, ticket_duplicate = _create_ticket(user, category, decision["priority"], safe_message, simulate_timeout)
         record.update({
             "outcome": "Ticket raised", "ticket_id": ticket_id,
             "response": f"I’ve raised {ticket_id} ({category}, {decision['priority']} priority) for the helpdesk.",
@@ -161,7 +250,7 @@ def process_message(
             "llm_status": "Not called · explicit ticket request",
         })
     elif category == "Other":
-        ticket_id, ticket_recovered = _create_ticket(user, category, decision["priority"], safe_message, simulate_timeout)
+        ticket_id, ticket_recovered, ticket_duplicate = _create_ticket(user, category, decision["priority"], safe_message, simulate_timeout)
         record.update({
             "outcome": "Ticket raised", "ticket_id": ticket_id,
             "response": f"I couldn’t confidently classify this as a supported IT issue, so I’ve raised {ticket_id} for human review.",
@@ -169,7 +258,8 @@ def process_message(
             "llm_status": "Not called · needs human review",
         })
     else:
-        retrieval = retrieve(safe_message, KNOWLEDGE_BASE, MIN_CONFIDENCE) if use_cloud else local_retrieve(safe_message, KNOWLEDGE_BASE)
+        retrieval = retrieve(safe_message, KNOWLEDGE_BASE, MIN_CONFIDENCE) if allow_cloud else local_retrieve(safe_message, KNOWLEDGE_BASE)
+        embedding_tokens = int(retrieval.get("embedding_tokens", 0) or 0)
         article = retrieval.get("article")
         score = float(retrieval.get("score", 0.0))
         record.update({
@@ -184,7 +274,7 @@ def process_message(
         )
 
         if not confident or is_live_printer_status:
-            ticket_id, ticket_recovered = _create_ticket(user, category, decision["priority"], safe_message, simulate_timeout)
+            ticket_id, ticket_recovered, ticket_duplicate = _create_ticket(user, category, decision["priority"], safe_message, simulate_timeout)
             if is_live_printer_status:
                 reason = "The supplied KB has setup guidance but no live printer-health data."
                 response = f"I can’t verify live printer status from the knowledge base, so I’ve raised {ticket_id} for the helpdesk to check."
@@ -201,10 +291,19 @@ def process_message(
             })
         else:
             answer = None
-            if use_llm:
-                answer, llm_status = generate_grounded_answer(safe_message, article)
+            if allow_llm:
+                answer, llm_status, llm_usage = generate_grounded_answer(safe_message, article)
+                input_tokens = int(llm_usage.get("input_tokens", 0))
+                output_tokens = int(llm_usage.get("output_tokens", 0))
             else:
-                llm_status = "Not called · offline evaluation mode"
+                if not use_llm:
+                    llm_status = "Not called · offline evaluation mode"
+                elif not os.getenv("OPENAI_API_KEY", "").strip():
+                    llm_status = "Unavailable · OPENAI_API_KEY not configured"
+                elif ai_route and not ai_allowed:
+                    llm_status = f"Not called · {quota_reason}"
+                else:
+                    llm_status = "Not called · policy gate"
             if answer is None:
                 answer = article["answer"]
                 llm_status += " · static KB answer used"
@@ -221,11 +320,25 @@ def process_message(
                 ),
             })
 
+    if ai_route and not ai_allowed:
+        record["llm_status"] = f"Not called · {quota_reason}"
+        record["reason"] += " " + quota_reason
+    if ticket_duplicate:
+        record["duplicate_ticket"] = 1
+        record["reason"] += f" Similar open ticket {record['ticket_id']} was reused (24-hour duplicate window)."
+        record["response"] += f" A similar open ticket already exists: {record['ticket_id']}; I linked this conversation to it instead of creating another ticket."
+    record["deflected"] = int(record["outcome"] == "Answered" and not record.get("ticket_id"))
+
     conversation_id = storage.save_conversation(record)
     record["id"] = conversation_id
     if record.get("ticket_id"):
+        event_type = "duplicate_ticket_reused" if ticket_duplicate else "ticket_created"
+        event_reason = (
+            "A similar open ticket was reused; no additional ticket was created."
+            if ticket_duplicate else "Ticket was created or reconciled for this conversation."
+        )
         storage.add_audit_event(
-            conversation_id, "system", "ticket_created", "Mock ticket created for this conversation.",
+            conversation_id, "system", event_type, event_reason,
             field="ticket_id", new_value=record["ticket_id"],
         )
     if ticket_recovered:
@@ -233,9 +346,18 @@ def process_message(
         storage.update_conversation_fields(conversation_id, {"reason": record["reason"]})
         storage.add_audit_event(
             conversation_id, "system", "ticket_timeout_recovered",
-            "Ticket creation committed before the simulated timeout; the existing ticket was recovered without retry duplication.",
+            "Ticket creation committed before the timeout; the existing ticket was recovered using the same idempotency key.",
             field="ticket_id", new_value=record.get("ticket_id"),
         )
+    cost_usd = _actual_request_cost(embedding_tokens, input_tokens, output_tokens)
+    storage.complete_ai_usage(
+        usage_event_id, conversation_id=conversation_id, embedding_tokens=embedding_tokens,
+        input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost_usd,
+    )
+    record["estimated_cost_usd"] = round(cost_usd, 8)
+    record["embedding_tokens"] = embedding_tokens
+    record["input_tokens"] = input_tokens
+    record["output_tokens"] = output_tokens
     return record
 
 
@@ -268,10 +390,12 @@ def apply_human_override(
 
     ticket_id = updated.get("ticket_id")
     if outcome == "Ticket raised" and not ticket_id:
-        ticket_id, _ = _create_ticket(
+        ticket_id, _, duplicate = _create_ticket(
             updated["user"], updated["category"], updated["priority"],
             updated["message"], simulate_timeout=False,
         )
+        if duplicate:
+            storage.add_audit_event(conversation_id, safe_actor, "duplicate_ticket_reused", safe_reason, field="ticket_id", new_value=ticket_id)
         storage.update_conversation_fields(conversation_id, {
             "ticket_id": ticket_id,
             "response": f"A human reviewer raised {ticket_id} for this request.",
