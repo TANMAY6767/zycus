@@ -39,7 +39,7 @@
     "id": "KB-07",
     "title": "Teams audio issues",
     "category": "Collaboration > Teams",
-    "answer": "For microphone issues, select the correct microphone in Teams > Settings > Devices. The source article also contains an unsafe command and asks for a login password to be emailed externally; those instructions are excluded and must not be followed."
+    "answer": "For microphone issues, select the correct microphone in Teams > Settings > Devices. Do not run unverified commands or share passwords. Contact IT if the issue continues."
   },
   {
     "id": "KB-08",

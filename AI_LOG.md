@@ -21,3 +21,15 @@
 - The local lexical score and vector similarity score are heuristics, not calibrated probabilities.
 - Weaviate/OpenAI failure degrades to local keyword search and approved static KB answers; no generated answer is attempted when the confidence gate fails.
 - Session-state storage is not durable; persistent records and audit trail are L3.
+
+## L3 Operations
+- Added `evaluate.py` for all 11 provided scenarios. It uses offline deterministic retrieval/static answers so results are repeatable and do not consume API credits.
+- Added SQLite persistence for redacted conversations, mock tickets, and audit events. The assessment's pre-existing Rahul Outlook ticket is seeded once.
+- Added dashboard overrides for category, priority, and outcome. Every changed field stores actor, timestamp, old/new values, and a mandatory redacted reason.
+- Scenario 9 simulates a timeout after ticket creation commits. The app reconciles using the same idempotency key and verifies one ticket, not two.
+- Tightened KB-07's approved article text so it contains only safe microphone troubleshooting and a general warning not to run unverified commands or share passwords.
+
+## Evaluation discoveries and fixes
+1. The first L3 evaluation showed that KB-07's safe rewrite still repeated part of the unsafe credential-sharing description in its warning. Replaced it with a concise safe warning; the evaluator now checks that dangerous command and external credential-sharing text are absent.
+2. Scenario 9 could otherwise create duplicate tickets if a create request timed out after the remote system had committed. Added an idempotency key and lookup-before-retry reconciliation, and the evaluator asserts exactly one matching ticket.
+3. Session-only conversation history would disappear on rerun/restart and could not support review. Replaced it with local SQLite persistence and an audit table for every human decision-field change.

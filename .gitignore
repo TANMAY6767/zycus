@@ -4,4 +4,4 @@ __pycache__/
 .env
 .streamlit/secrets.toml
 .pytest_cache/
-AI_LOG.md
+*.db
